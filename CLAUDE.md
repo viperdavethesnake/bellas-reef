@@ -201,6 +201,7 @@ Code comments follow the same rule: a driver may record *what was ruled* and
 
 - Python 3.13+, fully typed, `mypy --strict` clean. Ruff for lint/format.
 - Pydantic v2 models for every message payload and API schema. One source of truth per model.
+- **A contracts version is chosen from every change since the last tag, not from the current diff.** Review the contract surface (subjects, payloads, OpenAPI, stream frames, driver interface) back to the previous release. A break that slipped in under a smaller bump is still owed: #98 re-typed `AuditEvent.subject` under a MINOR, and 4.5.0 then shipped as MINOR from its own additive diff, so 5.0.0 had to follow as a version-only release.
 - Tests: pytest; contract tests for NATS payloads and OpenAPI; hardware drivers get a fake implementation of the driver interface for engine tests.
 - **Integration tests must delete every durable they create.** A test that leaves the system broken is as bad as one that silently skips. A JetStream workqueue stream permits exactly one consumer per filter subject, so a leaked durable does not merely litter — it stops the real service from ever binding again. This has cost three separate debugging detours; both known leaks (`ramp-<uuid>` on BR_CMD, a test-scoped audit durable on BR_AUDIT) now clean up on teardown.
 - A test skipped for a missing environment **fails** the gate (`conftest.py`). Skips are decisions, declared with `BELLASREEF_ALLOW_ENV_SKIPS=1`, never incidental.

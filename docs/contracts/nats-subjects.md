@@ -313,6 +313,22 @@ v1 and no spine payload or subject changed, so MINOR under the table above;
 clients already skip unknown kinds. The iOS client re-pins to this number for
 the "Hub not reporting" state.
 
+**contracts 5.0.0 is the MAJOR that #98 owed.** #98 (v0.2.1) re-typed
+`AuditEvent.subject`, the `GET /api/v1/audit` response field, from `str` to
+`str | None`, so that a subjectless row in the append-only audit table could
+not poison the whole listing. Re-typing a field on an existing schema is
+MAJOR under the table above, and #98 shipped it inside a MINOR. Ruled
+2026-09-04: the next contracts change ships as 5.0.0. 4.5.0 was that next
+change and should have carried the number; it went out as MINOR because the
+version was chosen from its own diff rather than from every change since the
+last tag. This release changes nothing else: subjects, payloads, stream
+frames and the driver interface are byte-for-byte 4.5.0, and `openapi.json`
+differs only in `info.version`. No dual-publish migration — the field is on
+an API response, not on any subject, so no `bellasreef2.` root is involved
+(same reasoning as 4.0.0). A client generated against 4.x that decodes
+`subject` as non-optional fails on a null; the iOS client re-pins to 5.0.0
+and regenerates.
+
 ### Pre-release exception (expires at the first tagged release)
 
 **contracts 2.0.0 added the required `role` on `ActuatorRegistration` without
