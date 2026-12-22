@@ -366,3 +366,110 @@ def test_prerelease_bootstrap_deploys_too(tmp_path: Path) -> None:
     out = strip_ansi(result.stdout)
     assert result.returncode == 0, out + result.stderr
     assert "pull" in logs["docker"].read_text(), out
+
+
+# --- the mDNS record follows the release ------------------------------------
+#
+# coco, 2026-12-22: several releases after its install, /etc/avahi/services/
+# bellasreef.service still advertised contracts=4.4.0 while the API served
+# 5.0.0. The installer wrote the record once and nothing ever rewrote it.
+
+SHIPPED_RECORD = HUB_ROOT / "deploy" / "avahi" / "bellasreef.service"
+
+
+def install_host_record(root: Path, text: str) -> Path:
+    record = root / "etc/avahi/services/bellasreef.service"
+    record.parent.mkdir(parents=True)
+    record.write_text(text)
+    return record
+
+
+def write_sudo_stubs(stubs: Path, tmp_path: Path, *, sudo_body: str = '"$@"') -> Path:
+    """sudo runs its arguments (or fails); systemctl only succeeds.
+
+    The harness hides the real `install` (it writes to /etc), so this one
+    stands in for `install -m <mode> <src> <dst>` and really copies, mode
+    included: the assertion is on the file the hub ends up with.
+    """
+    log = tmp_path / "sudo.log"
+    write_stub(stubs, "sudo", f'echo "$*" >> "{log}"\n{sudo_body}')
+    write_stub(
+        stubs,
+        "install",
+        '[[ "$1" == "-m" ]] || exit 1\ncat "$3" > "$4" && chmod "$2" "$4"',
+    )
+    write_stub(stubs, "systemctl", "exit 0")
+    return log
+
+
+def test_a_stale_mdns_record_is_refreshed_by_the_update(tmp_path: Path) -> None:
+    root = hub_fixture(tmp_path)
+    record = install_host_record(root, "<txt-record>contracts=4.4.0</txt-record>\n")
+    stubs = tmp_path / "bin"
+    write_update_stubs(stubs, tmp_path, device_count="0", vm_body=VM_MISS)
+    sudo_log = write_sudo_stubs(stubs, tmp_path)
+    write_release_env(tmp_path / "release.env", version="v0.2.0", tag=NEW_SHA)
+    result = run_update(
+        root=root, stubs=stubs, env={"IH_RELEASE_ENV": str(tmp_path / "release.env")}
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert record.read_text() == SHIPPED_RECORD.read_text()
+    assert record.stat().st_mode & 0o777 == 0o644
+    assert "reload avahi-daemon" in sudo_log.read_text()
+
+
+def test_a_current_mdns_record_is_left_alone(tmp_path: Path) -> None:
+    root = hub_fixture(tmp_path)
+    install_host_record(root, SHIPPED_RECORD.read_text())
+    stubs = tmp_path / "bin"
+    write_update_stubs(stubs, tmp_path)
+    sudo_log = write_sudo_stubs(stubs, tmp_path)
+    write_release_env(tmp_path / "release.env", version="v0.2.0", tag=NEW_SHA)
+    result = run_update(
+        root=root, stubs=stubs, env={"IH_RELEASE_ENV": str(tmp_path / "release.env")}
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not sudo_log.exists(), "sudo was used with nothing to refresh"
+
+
+def test_a_hub_installed_without_the_mdns_record_does_not_gain_one(tmp_path: Path) -> None:
+    root = hub_fixture(tmp_path)
+    stubs = tmp_path / "bin"
+    write_update_stubs(stubs, tmp_path)
+    sudo_log = write_sudo_stubs(stubs, tmp_path)
+    write_release_env(tmp_path / "release.env", version="v0.2.0", tag=NEW_SHA)
+    result = run_update(
+        root=root, stubs=stubs, env={"IH_RELEASE_ENV": str(tmp_path / "release.env")}
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (root / "etc/avahi/services/bellasreef.service").exists()
+    assert not sudo_log.exists()
+
+
+def test_a_failed_mdns_refresh_fails_the_update_and_says_so(tmp_path: Path) -> None:
+    root = hub_fixture(tmp_path)
+    install_host_record(root, "stale\n")
+    stubs = tmp_path / "bin"
+    write_update_stubs(stubs, tmp_path)
+    write_sudo_stubs(stubs, tmp_path, sudo_body="exit 1")
+    write_release_env(tmp_path / "release.env", version="v0.2.0", tag=NEW_SHA)
+    result = run_update(
+        root=root, stubs=stubs, env={"IH_RELEASE_ENV": str(tmp_path / "release.env")}
+    )
+    assert result.returncode != 0
+    assert "mdns record" in strip_ansi(result.stdout + result.stderr).lower()
+
+
+def test_an_already_deployed_hub_still_gets_a_stale_mdns_record_refreshed(
+    tmp_path: Path,
+) -> None:
+    """The re-run after a failed refresh must not be a no-op that leaves it."""
+    root = hub_fixture(tmp_path, deployed_tag=FAKE_COMMIT)
+    record = install_host_record(root, "stale\n")
+    stubs = tmp_path / "bin"
+    logs = write_update_stubs(stubs, tmp_path, current="v0.2.0")
+    write_sudo_stubs(stubs, tmp_path)
+    result = run_update(root=root, stubs=stubs)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert record.read_text() == SHIPPED_RECORD.read_text()
+    assert not logs["docker"].exists(), "a no-op update ran docker anyway"
