@@ -22,7 +22,10 @@
 #                     deploy/release.env. The new tag rides as an environment
 #                     override until the deploy succeeds, so a failed update
 #                     leaves deploy/.env naming the release that was last
-#                     known to run.
+#                     known to run. Then the host's mDNS record is
+#                     refreshed from deploy/avahi/ if the hub has one and it
+#                     differs: the record carries the contracts version, and
+#                     the installer writes it only once.
 #   6. verify         THREE outcomes: PASS (fresh telemetry on the wire),
 #                     NO DEVICES (registry empty; update complete; points at
 #                     app adoption; exit 0), FAIL (devices registered and
@@ -77,6 +80,24 @@ pass() { printf '  \033[32mPASS\033[0m  %s\n' "$1"; }
 # a docker exec that inherits stdin can eat input meant for this script.
 compose() { docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@" </dev/null; }
 
+# The _bellasreef._tcp record advertises the contracts version in its TXT, so
+# it belongs to the release, not to the install. Until 2026-12-22 only the
+# installer wrote it: coco was several releases past its install and still
+# advertising contracts=4.4.0 while its API served 5.0.0.
+#
+# A hub with no record keeps none. Whether to advertise was the installer's
+# offer and the operator's answer; an update does not reopen it. cmp also
+# fails on a record this user cannot read, which is the 0600 case the
+# installer already repairs with the same install -m 0644.
+refresh_mdns_record() {
+    local src="${REPO_DIR}/deploy/avahi/bellasreef.service"
+    local dst="${IH_ROOT}/etc/avahi/services/bellasreef.service"
+    [[ -f "$dst" && -f "$src" ]] || return 0
+    cmp -s "$src" "$dst" && return 0
+    step "refreshing the mDNS record (/etc/avahi/services/bellasreef.service)"
+    sudo install -m 0644 "$src" "$dst" && sudo systemctl reload avahi-daemon
+}
+
 # ------------------------------------------------------------ 1. installed?
 [[ -f "$UNIT" && -s "$ENV_FILE" ]] \
     || die "nothing to update: no bellasreef.service or no deploy/.env on this machine — run scripts/install-hub.sh first"
@@ -126,6 +147,10 @@ if [[ -z "$STAGE2" ]]; then
         deployed="$(sed -n 's/^BELLASREEF_TAG=//p' "$ENV_FILE" | head -1)"
         manifest="$(sed -n 's/^BELLASREEF_TAG=//p' "$RELEASE_ENV" 2>/dev/null | head -1)"
         if [[ -n "$manifest" && "$deployed" == "$manifest" ]]; then
+            # Still owed on a hub whose images are current: this is the
+            # re-run after a refresh that failed, and it must not be a no-op.
+            refresh_mdns_record \
+                || die "could not refresh the mDNS record; the release is deployed but the hub advertises an older contracts version — re-run once sudo works"
             pass "already on ${target} and its images are deployed; nothing to update"
             exit 0
         fi
@@ -213,6 +238,9 @@ if sed -i.update-bak -e "s|^BELLASREEF_TAG=.*|BELLASREEF_TAG=${new_tag}|" "$ENV_
 else
     die "deployed, but could not rewrite BELLASREEF_TAG in deploy/.env — fix it by hand to ${new_tag} or the next 'systemctl start' runs the old release"
 fi
+
+refresh_mdns_record \
+    || die "deployed, but could not refresh the mDNS record; the hub advertises an older contracts version — re-run this script once sudo works"
 
 # ------------------------------------------------------------- 6. verify
 step "verifying (PASS | NO DEVICES | FAIL)"
